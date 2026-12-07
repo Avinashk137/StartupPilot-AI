@@ -144,7 +144,7 @@ export default function CreateProjectPage() {
         await api.post(`/projects/${projectId}/run`)
       } catch (runErr: any) {
         // Non-critical — user can manually click "Run AI Analysis" on the detail page
-        console.warn('[CreateProject] Auto-run AI failed:', runErr?.response?.data?.detail || runErr?.message)
+        console.warn('[CreateProject] Auto-run AI failed:', runErr?.response?.data?.error || runErr?.response?.data?.detail || runErr?.message)
       }
 
       navigate(`/projects/${projectId}`)

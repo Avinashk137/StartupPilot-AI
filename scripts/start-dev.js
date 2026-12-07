@@ -132,13 +132,14 @@ backend.on('exit', (code) => {
 
 // ── Step 3: Poll health endpoint ───────────────────────────────────────────────
 const HEALTH_URL  = 'http://127.0.0.1:8000/api/health';
-const MAX_WAIT_MS = 60_000;  // 60 seconds
+const MAX_WAIT_MS = 90_000;  // 90 seconds
 const POLL_MS     = 2_000;   // poll every 2 seconds
 
 async function pollHealth() {
   return new Promise((resolve, reject) => {
     const started = Date.now();
     let dots = 0;
+    let inFlight = false;
 
     process.stdout.write(`${C.blue}ℹ${C.reset}  Waiting for backend`);
 
@@ -161,10 +162,14 @@ async function pollHealth() {
       dots = (dots + 1) % 4;
       process.stdout.write('\r' + `${C.blue}ℹ${C.reset}  Waiting for backend` + '.'.repeat(dots) + '   ');
 
+      if (inFlight) return;
+      inFlight = true;
+
       const req = http.get(HEALTH_URL, (res) => {
         let body = '';
         res.on('data', (chunk) => (body += chunk));
         res.on('end', () => {
+          inFlight = false;
           try {
             const data = JSON.parse(body);
             // Accept both "healthy" and "degraded" (DB up, AI keys may be missing)
@@ -178,68 +183,74 @@ async function pollHealth() {
           }
         });
       });
-      req.on('error', () => { /* not ready yet — keep polling */ });
-      req.setTimeout(1500, () => req.destroy());
+      req.on('error', () => { inFlight = false; /* not ready yet — keep polling */ });
+      req.setTimeout(5000, () => {
+        inFlight = false;
+        req.destroy();
+      });
     }, POLL_MS);
   });
 }
 
-// ── Step 4 & 5: Start Frontend after backend is ready ─────────────────────────
+// ── Step 4 & 5: Start Frontend immediately alongside Backend ───────────────────
 let frontend = null;
 let browserOpened = false;
+let backendReady = false;
+let localAppUrl = 'http://localhost:5173';
+
+function startFrontend() {
+  info('Starting Vite frontend...');
+
+  frontend = spawn('npm', ['run', 'dev'], {
+    cwd: frontendDir,
+    shell: true,
+    stdio: 'pipe',
+  });
+
+  frontend.stdout.on('data', (data) => {
+    const str = data.toString();
+    process.stdout.write(str);
+
+    // Detect when Vite is ready and extract the exact local URL
+    if (!browserOpened) {
+      const match = str.match(/http:\/\/(localhost|127\.0\.0\.1):\d+/);
+      if (match) {
+        localAppUrl = match[0];
+        browserOpened = true;
+        setTimeout(() => {
+          printBanner(localAppUrl);
+          openBrowser(localAppUrl);
+        }, 400);
+      }
+    }
+  });
+
+  frontend.stderr.on('data', (data) => {
+    process.stderr.write(data);
+  });
+
+  frontend.on('exit', (code) => {
+    if (code !== 0 && code !== null) {
+      err(`Frontend process exited with code ${code}`);
+    }
+  });
+}
 
 async function startAll() {
+  // Launch frontend immediately so localhost is ready in ~2 seconds
+  startFrontend();
+
   try {
     const healthData = await pollHealth();
+    backendReady = true;
     ok(`Backend ready! (${healthData.status})`);
 
     if (healthData.ai?.status === 'degraded' || !healthData.ai?.providers?.length) {
       warn('No AI providers configured. Add GEMINI_API_KEY to backend/.env to enable AI analysis.');
     }
-
-    info('Starting Vite frontend...');
-
-    frontend = spawn('npm', ['run', 'dev'], {
-      cwd: frontendDir,
-      shell: true,
-      stdio: 'pipe',
-    });
-
-    frontend.stdout.on('data', (data) => {
-      const str = data.toString();
-      // Do not suppress Vite output; print it directly
-      process.stdout.write(str);
-
-      // Detect when Vite is ready and extract the exact local URL (handling dynamic ports)
-      if (!browserOpened) {
-        const match = str.match(/http:\/\/(localhost|127\.0\.0\.1):\d+/);
-        if (match) {
-          const localUrl = match[0];
-          browserOpened = true;
-          // Small delay to let Vite fully initialize
-          setTimeout(() => {
-            printBanner(localUrl);
-            openBrowser(localUrl);
-          }, 800);
-        }
-      }
-    });
-    
-    frontend.stderr.on('data', (data) => {
-      // Do not suppress errors; print exactly what failed
-      process.stderr.write(data);
-    });
-
-    frontend.on('exit', (code) => {
-      if (code !== 0 && code !== null) {
-        err(`Frontend process exited with code ${code}`);
-      }
-    });
   } catch (e) {
-    err(`Could not start: ${e.message}`);
-    err('Make sure backend/.env is configured and try again.');
-    killAll();
-    process.exit(1);
+    warn(`Backend health check timed out: ${e.message}`);
+    warn(`Frontend is still running at ${localAppUrl} — check backend/.env and backend/logs/server.log.`);
   }
 }
 
@@ -259,7 +270,11 @@ function openBrowser(url) {
 
 function printBanner(url) {
   log(`\n${C.bold}${C.green}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${C.reset}`);
-  log(`${C.green}Backend Ready ✓${C.reset}`);
+  if (backendReady) {
+    log(`${C.green}Backend Ready ✓${C.reset}`);
+  } else {
+    log(`${C.cyan}Backend   : Starting in background...${C.reset}`);
+  }
   log(`${C.green}Frontend Ready ✓${C.reset}`);
   log(`Opening browser...`);
   log(`Local: ${C.cyan}${url}${C.reset}`);

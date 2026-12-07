@@ -15,13 +15,12 @@ Reliability:
 """
 import asyncio
 import hashlib
-import json
 import traceback
 from typing import Optional, Callable, Dict, Any, List
 from datetime import datetime, timezone
 import structlog
 
-from .agents import MasterPromptBuilder, SECTION_KEYS, SECTION_REQUIRED_KEYS, build_context_summary
+from .agents import MasterPromptBuilder, SECTION_KEYS, SECTION_REQUIRED_KEYS
 from ..services.ai.ai_service import ai_service
 from ..core.exceptions import AIServiceException
 
@@ -59,11 +58,11 @@ TABLE_MAP = {
 TOTAL_SECTIONS = len(SECTION_KEYS)
 
 # Retry delays per attempt (seconds)
-RETRY_DELAYS = [3, 10, 20]
-MAX_RETRIES = 5  # Total 6 attempts (initial + 5 retries)
+RETRY_DELAYS = [2, 5, 10]
+MAX_RETRIES = 2  # Total 3 multi-provider rounds
 
-# Single provider call timeout (seconds)
-PROVIDER_TIMEOUT = 90
+# Single AI call timeout (seconds) covering failover across providers
+PROVIDER_TIMEOUT = 60
 
 
 class AgentOrchestrator:
@@ -100,7 +99,7 @@ class AgentOrchestrator:
                 .eq("user_id", user_id) \
                 .maybe_single() \
                 .execute()
-            if res.data:
+            if res and getattr(res, "data", None):
                 return {**defaults, **{k: v for k, v in res.data.items() if v is not None}}
         except Exception as e:
             logger.warning("Could not load user settings, using defaults", error=str(e))
@@ -129,10 +128,10 @@ class AgentOrchestrator:
         user_settings = self._load_user_settings(user_id)
         run_parallel = user_settings.get("parallel_agents", True)
         auto_retry = user_settings.get("auto_retry", True)
-        max_retries = user_settings.get("max_retries", 3) if auto_retry else 0
-        retry_delay = user_settings.get("retry_delay_seconds", 10)
-        # Build retry delays list from user setting
-        effective_retry_delays = [retry_delay * (2 ** i) for i in range(max_retries)] if max_retries > 0 else []
+        max_retries = min(user_settings.get("max_retries", 2), 2) if auto_retry else 0
+        retry_delay = user_settings.get("retry_delay_seconds", 5)
+        # Keep retry backoff responsive; ai_service already fails over across providers per attempt
+        effective_retry_delays = [min(retry_delay * (2 ** i), 10) for i in range(max_retries)] if max_retries > 0 else []
         effective_max_retries = max_retries
 
         logger.info(
@@ -144,6 +143,17 @@ class AgentOrchestrator:
             max_retries=effective_max_retries,
             retry_delay=retry_delay,
         )
+
+        heartbeat_stop = asyncio.Event()
+
+        async def _heartbeat_loop():
+            while not heartbeat_stop.is_set():
+                try:
+                    await asyncio.wait_for(heartbeat_stop.wait(), timeout=30)
+                except asyncio.TimeoutError:
+                    await self._heartbeat(project_id)
+
+        heartbeat_task: Optional[asyncio.Task] = None
 
         try:
             input_hash = self._compute_input_hash(project)
@@ -192,14 +202,16 @@ class AgentOrchestrator:
             already_done = await self._get_completed_section_keys(project_id)
             base_progress = sum(20 for s in already_done if s not in missing_sections)
 
-            # Set project to processing
+            # Set project to processing and record input_hash so partial runs can resume safely
             self._update_project(project_id, {
                 "status": "processing",
                 "progress_percent": base_progress,
                 "current_agent": missing_sections[0] if missing_sections else None,
                 "error_message": None,
+                "input_hash": input_hash,
             })
             await self._heartbeat(project_id)
+            heartbeat_task = asyncio.create_task(_heartbeat_loop())
 
             results: Dict[str, Any] = {}
             failed_sections: List[str] = []
@@ -367,7 +379,6 @@ class AgentOrchestrator:
             # ── Compute Final Status ──────────────────────────────────────────
             successful = [k for k in results if "error" not in results[k]]
             n_successful = len(successful)
-            total_known = n_successful + len(failed_sections)
 
             # Also count sections that were already done before this run
             already_done_keys = await self._get_completed_section_keys(project_id)
@@ -488,6 +499,14 @@ class AgentOrchestrator:
             except Exception:
                 pass
             raise
+        finally:
+            heartbeat_stop.set()
+            if heartbeat_task and not heartbeat_task.done():
+                heartbeat_task.cancel()
+                try:
+                    await heartbeat_task
+                except asyncio.CancelledError:
+                    pass
 
     async def regenerate_section(self, project: dict, section_key: str) -> dict:
         """
@@ -593,18 +612,17 @@ class AgentOrchestrator:
         # Use user settings if provided, otherwise fall back to module-level defaults
         retry_delays = effective_retry_delays if effective_retry_delays is not None else RETRY_DELAYS
         max_retries = effective_max_retries if effective_max_retries is not None else MAX_RETRIES
-        display = SECTION_DISPLAY[section_key]
         last_error = ""
         t_start = asyncio.get_event_loop().time()
 
         for attempt in range(max_retries + 1):
             if attempt > 0:
-                # Custom retry logic: 3s, 10s, 20s, switch provider (0s delay), final retry (10s)
-                if attempt == 1: delay = 3
-                elif attempt == 2: delay = 10
-                elif attempt == 3: delay = 20
-                elif attempt == 4: delay = 0 # Switch provider iteration
-                else: delay = 10
+                if attempt == 4:
+                    delay = 0  # Switch provider iteration
+                elif attempt - 1 < len(retry_delays):
+                    delay = retry_delays[attempt - 1]
+                else:
+                    delay = 10
                 
                 logger.warning(
                     f"Retrying {section_key} (attempt {attempt + 1}/{max_retries + 1}) after {delay}s",
@@ -637,15 +655,18 @@ class AgentOrchestrator:
                     temp = 0.2
                     tokens = 16384
 
-                # Attempt 4 forces OpenAI if 'auto'
-                current_provider = "openai" if (attempt == 4 and ai_provider == "auto") else ai_provider
+                # Pass user's chosen provider (or None for automatic multi-provider failover)
+                current_provider = ai_provider
 
-                response, parsed = await ai_service.generate_json(
-                    prompt=prompt,
-                    system_prompt=self.prompt_builder.SYSTEM_PROMPT,
-                    temperature=temp,
-                    max_tokens=tokens,
-                    preferred_provider=None if current_provider == "auto" else current_provider,
+                response, parsed = await asyncio.wait_for(
+                    ai_service.generate_json(
+                        prompt=prompt,
+                        system_prompt=self.prompt_builder.SYSTEM_PROMPT,
+                        temperature=temp,
+                        max_tokens=tokens,
+                        preferred_provider=None if current_provider == "auto" else current_provider,
+                    ),
+                    timeout=PROVIDER_TIMEOUT,
                 )
 
                 provider_used = response.provider
@@ -685,6 +706,9 @@ class AgentOrchestrator:
                     error=last_error[:200],
                     project_id=project_id,
                 )
+                if not getattr(e, "retryable", True):
+                    logger.warning("Non-retryable AI provider failure; stopping retries early", project_id=project_id)
+                    break
             except asyncio.TimeoutError:
                 last_error = f"Agent timed out after {PROVIDER_TIMEOUT}s"
                 logger.warning(
@@ -703,14 +727,14 @@ class AgentOrchestrator:
         # All retries exhausted
         runtime_ms = (asyncio.get_event_loop().time() - t_start) * 1000
         logger.error(
-            f"Agent '{section_key}' failed after all {MAX_RETRIES + 1} attempts",
+            f"Agent '{section_key}' failed after all {max_retries + 1} attempts",
             project_id=project_id,
             last_error=last_error[:300],
         )
         return {
             "success": False,
             "error": self._format_error_str(last_error),
-            "retries": MAX_RETRIES,
+            "retries": max_retries,
             "runtime_ms": runtime_ms,
         }
 
@@ -838,7 +862,7 @@ class AgentOrchestrator:
                     record["previous_versions"] = []
                     record["created_at"] = datetime.now(timezone.utc).isoformat()
                     self.supabase.table(table).insert(record).execute()
-                except Exception as insert_err:
+                except Exception:
                     # If insert fails due to missing columns, remove versioning columns and retry
                     record.pop("version", None)
                     record.pop("previous_versions", None)
@@ -969,10 +993,14 @@ class AgentOrchestrator:
     # ── Supabase Helpers ──────────────────────────────────────────────────────
 
     def _update_project(self, project_id: str, data: dict):
-        try:
-            self.supabase.table("projects").update(data).eq("id", project_id).execute()
-        except Exception as e:
-            logger.error("Failed to update project", error=str(e), project_id=project_id)
+        for attempt in range(2):
+            try:
+                self.supabase.table("projects").update(data).eq("id", project_id).execute()
+                return
+            except Exception as e:
+                if attempt == 0:
+                    continue
+                logger.error("Failed to update project", error=str(e), project_id=project_id)
 
     async def _heartbeat(self, project_id: str):
         """Update the heartbeat timestamp so the watchdog knows this pipeline is alive."""

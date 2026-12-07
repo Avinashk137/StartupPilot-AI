@@ -11,7 +11,7 @@ import {
 } from 'recharts'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
-import { cn } from '@/lib/utils'
+import { cn, getApiErrorMessage } from '@/lib/utils'
 import api from '@/lib/api'
 import ReportShell from '@/components/reports/ReportShell'
 import KpiCard from '@/components/reports/KpiCard'
@@ -104,10 +104,16 @@ export default function MarketingReportPage({ projectId, hideNavigation, overrid
         api.get(`/projects/${id}/reports/marketing`),
         api.get(`/projects/${id}`),
       ])
+      if (r.status === 202 || !r.data?.data) {
+        const msg = r.data?.error?.message || r.data?.detail?.message || 'Report is currently being generated. Please wait and refresh.'
+        setError(msg)
+        setProject(p.data.data)
+        return
+      }
       setReport(r.data.data)
       setProject(p.data.data)
     } catch (e: any) {
-      setError(e?.response?.data?.detail || 'Report not yet generated. Run AI Analysis first.')
+      setError(getApiErrorMessage(e, 'Report not yet generated. Run AI Analysis first.'))
     } finally {
       setLoading(false)
     }

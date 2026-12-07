@@ -84,3 +84,13 @@ export function truncate(text: string, maxLength: number = 100): string {
 export function slugify(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")
 }
+
+export function getApiErrorMessage(err: any, fallback: string): string {
+  const data = err?.response?.data
+  if (data) {
+    const raw = data.error ?? data.detail ?? data.message
+    if (typeof raw === "string" && raw.trim()) return raw
+    if (raw && typeof raw === "object" && typeof raw.message === "string") return raw.message
+  }
+  return fallback
+}

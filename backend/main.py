@@ -1,12 +1,11 @@
-import os
+import asyncio
 import sys
 import time
 import logging
 from pathlib import Path
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
-from fastapi import HTTPException
 import structlog
 
 from .core.config import settings
@@ -22,7 +21,12 @@ from .api.dashboard import router as dashboard_router
 from .api.settings import router as settings_router
 from .api.exports import router as exports_router
 from .agents.watchdog import start_watchdog, stop_watchdog
-from .core.supabase_client import supabase_admin
+from .core.supabase_client import (
+    supabase_admin,
+    has_secret_key,
+    set_request_access_token,
+    reset_request_access_token,
+)
 from .api.exception_middleware import ExceptionLoggingMiddleware
 
 # ── Log directory: always relative to this file, regardless of CWD ────────────
@@ -45,8 +49,22 @@ console_handler = logging.StreamHandler(sys.stdout)
 console_handler.setLevel(logging.WARNING)
 logging.getLogger().addHandler(console_handler)
 
-# Silence noisy third-party loggers (keep them file-only)
-for _logger_name in ["uvicorn", "uvicorn.error", "uvicorn.access", "fastapi", "watchfiles", "watchfiles.main"]:
+# Silence noisy third-party loggers (keep them file-only at WARNING+ to avoid multi-MB HPACK dumps)
+for _logger_name in [
+    "uvicorn",
+    "uvicorn.error",
+    "uvicorn.access",
+    "fastapi",
+    "watchfiles",
+    "watchfiles.main",
+    "httpcore",
+    "httpx",
+    "hpack",
+    "urllib3",
+    "google",
+    "openai",
+    "groq",
+]:
     _noisy = logging.getLogger(_logger_name)
     _noisy.setLevel(logging.WARNING)
     _noisy.propagate = False
@@ -85,6 +103,16 @@ def create_app() -> FastAPI:
     )
 
     # ── Middleware ────────────────────────────────────────────────────────────
+    @app.middleware("http")
+    async def bind_request_token(request: Request, call_next):
+        auth_header = request.headers.get("authorization", "")
+        token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else None
+        ctx_token = set_request_access_token(token)
+        try:
+            return await call_next(request)
+        finally:
+            reset_request_access_token(ctx_token)
+
     app.add_middleware(ExceptionLoggingMiddleware)
 
     # ── CORS ──────────────────────────────────────────────────────────────────
@@ -120,10 +148,25 @@ def create_app() -> FastAPI:
         checks: dict = {}
         overall_healthy = True
 
-        # 1. Database / Supabase connectivity
+        # 1. Database / Supabase connectivity (bounded timeout, non-blocking)
         try:
-            res = supabase_admin.table("projects").select("id").limit(1).execute()
-            checks["database"] = {"status": "connected"}
+            await asyncio.wait_for(
+                asyncio.to_thread(
+                    lambda: supabase_admin.table("projects").select("id").limit(1).execute()
+                ),
+                timeout=4.0,
+            )
+            checks["database"] = {
+                "status": "connected",
+                "admin_key_configured": has_secret_key(),
+            }
+            if not has_secret_key():
+                checks["database"]["warning"] = (
+                    "SUPABASE_SECRET_KEY is set to a publishable key; using user-scoped RLS fallback."
+                )
+        except asyncio.TimeoutError:
+            checks["database"] = {"status": "error", "detail": "Database check timed out"}
+            overall_healthy = False
         except Exception as e:
             checks["database"] = {"status": "error", "detail": str(e)[:120]}
             overall_healthy = False
@@ -181,13 +224,22 @@ def create_app() -> FastAPI:
         # Print startup banner to stdout (visible in terminal)
         print(f"\n{'-' * 50}")
         print(f"  {settings.APP_NAME} v{settings.APP_VERSION}")
-        print(f"  API Docs  : http://127.0.0.1:8000/api/docs")
-        print(f"  Health    : http://127.0.0.1:8000/api/health")
+        print("  API Docs  : http://127.0.0.1:8000/api/docs")
+        print("  Health    : http://127.0.0.1:8000/api/health")
         print(f"  AI        : {settings.PRIMARY_AI_PROVIDER} (primary)")
         print(f"  Logs      : {LOG_FILE}")
         print(f"{'-' * 50}\n")
 
         logger.info("StartupPilot AI starting", version=settings.APP_VERSION, env=settings.APP_ENV)
+
+        # Pre-initialize AI providers so first /api/health call returns immediately
+        try:
+            from .services.ai.ai_service import ai_service
+            if not ai_service._initialized:
+                await asyncio.to_thread(lambda: None)  # yield before import
+                await ai_service._initialize_providers()
+        except Exception as e:
+            logger.warning("Failed to pre-initialize AI providers (non-fatal)", error=str(e))
 
         # Start the background watchdog (stall detector / auto-recovery)
         try:

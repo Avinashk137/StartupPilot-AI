@@ -29,13 +29,20 @@ export function Breadcrumb({ projectId, projectName, reportType, currentPage }: 
         research: 'Market Research',
         competitor: 'Competitor Analysis',
         'business-plan': 'Business Plan',
+        business_plan: 'Business Plan',
         financial: 'Financial Report',
+        finance: 'Financial Report',
         marketing: 'Marketing Strategy',
       }
+      const routeMap: Record<string, string> = {
+        business_plan: 'business-plan',
+        finance: 'financial',
+      }
+      const routeSlug = routeMap[reportType] || reportType
       
       crumbs.push({ 
         label: reportLabels[reportType] || reportType, 
-        path: `/projects/${projectId}/reports/${reportType}` 
+        path: `/projects/${projectId}/reports/${routeSlug}` 
       })
     }
   } else if (currentPage) {

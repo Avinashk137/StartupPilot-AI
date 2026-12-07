@@ -30,7 +30,7 @@ class GeminiProvider(BaseAIProvider):
         if not self._initialized and self._api_key:
             try:
                 import google.generativeai as genai
-                genai.configure(api_key=self._api_key)
+                genai.configure(api_key=self._api_key, transport="rest")
                 self._client = genai.GenerativeModel(self._model)
                 self._initialized = True
                 logger.info("GeminiProvider initialized", model=self._model)
@@ -39,16 +39,41 @@ class GeminiProvider(BaseAIProvider):
         return self._client
 
     def _sync_generate(self, full_prompt: str, generation_config) -> tuple:
-        """Synchronous Gemini call — must be run via asyncio.to_thread"""
+        """Synchronous Gemini call — must be run via asyncio.to_thread.
+
+        Passes `retry=None` and a strict timeout so google-api-core does not
+        block for 90+ seconds internally retrying HTTP 503 overload responses; on
+        transient 503/404 errors, tries one alternate Flash model immediately.
+        """
         import google.generativeai as genai
+
         client = self._get_client()
         if client is None:
             raise RuntimeError("Gemini client not initialized — check API key")
 
-        response = client.generate_content(
-            full_prompt,
-            generation_config=generation_config,
-        )
+        req_opts = {"retry": None, "timeout": 28}
+        try:
+            response = client.generate_content(
+                full_prompt,
+                generation_config=generation_config,
+                request_options=req_opts,
+            )
+        except Exception as exc:
+            err_l = str(exc).lower()
+            if any(k in err_l for k in ("503", "overloaded", "unavailable", "404", "not found")):
+                alt_model = "gemini-2.5-flash-lite" if self._model != "gemini-2.5-flash-lite" else "gemini-2.5-flash"
+                logger.warning("Gemini retrying once on alternate Flash model", failed_model=self._model, alt_model=alt_model)
+                fallback_client = genai.GenerativeModel(alt_model)
+                response = fallback_client.generate_content(
+                    full_prompt,
+                    generation_config=generation_config,
+                    request_options=req_opts,
+                )
+                self._model = alt_model
+                self._client = fallback_client
+            else:
+                raise
+
         content = response.text if response.text else ""
         tokens_used = 0
         if hasattr(response, "usage_metadata") and response.usage_metadata:
@@ -82,8 +107,6 @@ class GeminiProvider(BaseAIProvider):
 
             full_prompt = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
 
-            # CRITICAL FIX: Run synchronous Gemini SDK in a thread pool
-            # to avoid blocking the async event loop (was the #1 cause of failures)
             content, tokens_used = await asyncio.to_thread(
                 self._sync_generate, full_prompt, generation_config
             )
@@ -106,25 +129,28 @@ class GeminiProvider(BaseAIProvider):
         except Exception as e:
             latency = (time.time() - start) * 1000
             err_str = str(e)
-            
+            lower = err_str.lower()
+
             error_type = ErrorType.UNKNOWN
-            # Clean up known Gemini errors
-            if "429" in err_str or "quota" in err_str.lower():
-                err_msg = "Gemini API quota exceeded."
-                error_type = ErrorType.RATE_LIMIT
-            elif "API_KEY_INVALID" in err_str or "API key not valid" in err_str or "API key missing" in err_str:
+            if "API_KEY_INVALID" in err_str or "api key not valid" in lower or "api key missing" in lower or "401" in err_str or "403" in err_str:
                 err_msg = "Gemini API key missing or invalid."
                 error_type = ErrorType.UNAUTHORIZED
-            elif "timeout" in err_str.lower():
+            elif "429" in err_str or "quota" in lower or "resourceexhausted" in lower:
+                err_msg = "Gemini API quota exceeded."
+                error_type = ErrorType.RATE_LIMIT
+            elif "404" in err_str or "not found" in lower:
+                err_msg = "Gemini model unavailable."
+                error_type = ErrorType.MODEL_NOT_FOUND
+            elif "timeout" in lower or "deadline" in lower:
                 err_msg = "Gemini API timeout."
                 error_type = ErrorType.TIMEOUT
-            elif "500" in err_str or "503" in err_str:
-                err_msg = "Gemini API server error."
+            elif "500" in err_str or "502" in err_str or "503" in err_str or "504" in err_str or "overloaded" in lower or "unavailable" in lower:
+                err_msg = "Gemini API temporarily overloaded (503)."
                 error_type = ErrorType.SERVER_ERROR
             else:
                 err_msg = err_str.split("\n")[0]
-                if len(err_msg) > 100:
-                    err_msg = err_msg[:100] + "..."
+                if len(err_msg) > 120:
+                    err_msg = err_msg[:120] + "..."
 
             logger.error("Gemini generation failed", error=err_msg, full_error=err_str)
             return AIResponse(

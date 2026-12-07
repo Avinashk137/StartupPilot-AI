@@ -27,7 +27,7 @@ def run():
     try:
         # Many hosted Supabase instances do not allow arbitrary SQL execution via REST/RPC
         # unless a custom `exec_sql` function was created.
-        res = client.rpc("exec_sql", {"sql": sql}).execute()
+        client.rpc("exec_sql", {"sql": sql}).execute()
         print("Migration executed successfully via exec_sql RPC!")
     except Exception as e:
         print(f"Could not execute migration automatically: {str(e)}")

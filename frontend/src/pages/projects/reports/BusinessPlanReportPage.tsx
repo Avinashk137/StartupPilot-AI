@@ -7,7 +7,7 @@ import {
 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
-import { cn } from '@/lib/utils'
+import { cn, getApiErrorMessage } from '@/lib/utils'
 import api from '@/lib/api'
 import ReportShell from '@/components/reports/ReportShell'
 import SwotMatrix from '@/components/reports/SwotMatrix'
@@ -37,10 +37,16 @@ export default function BusinessPlanReportPage({ projectId, hideNavigation, over
         api.get(`/projects/${id}/reports/business-plan`),
         api.get(`/projects/${id}`),
       ])
+      if (r.status === 202 || !r.data?.data) {
+        const msg = r.data?.error?.message || r.data?.detail?.message || 'Report is currently being generated. Please wait and refresh.'
+        setError(msg)
+        setProject(p.data.data)
+        return
+      }
       setReport(r.data.data)
       setProject(p.data.data)
     } catch (e: any) {
-      setError(e?.response?.data?.detail || 'Report not yet generated. Run AI Analysis first.')
+      setError(getApiErrorMessage(e, 'Report not yet generated. Run AI Analysis first.'))
     } finally {
       setLoading(false)
     }
@@ -62,7 +68,7 @@ export default function BusinessPlanReportPage({ projectId, hideNavigation, over
     { label: 'Revenue Streams', value: revenueModel.map((r: any) => r.stream).join(', '), icon: '💰', color: 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800' },
     { label: 'Key Activities', value: (ops.processes || []).slice(0, 3).join(', '), icon: '⚙️', color: 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800' },
     { label: 'Key Resources', value: (ops.technology || []).slice(0, 3).join(', '), icon: '🔧', color: 'bg-cyan-50 dark:bg-cyan-950/30 border-cyan-200 dark:border-cyan-800' },
-    { label: 'Channels', value: raw.go_to_market?.channels?.join(', '), icon: '📢', color: 'bg-pink-50 dark:bg-pink-950/30 border-pink-200 dark:border-pink-800' },
+    { label: 'Channels', value: raw.go_to_market?.channels?.join(', ') || raw.marketing_plan?.channels?.join(', ') || raw.sales_plan?.channels?.join(', '), icon: '📢', color: 'bg-pink-50 dark:bg-pink-950/30 border-pink-200 dark:border-pink-800' },
     { label: 'Cost Structure', value: raw.pricing_strategy?.model, icon: '📊', color: 'bg-orange-50 dark:bg-orange-950/30 border-orange-200 dark:border-orange-800' },
     { label: 'Mission', value: raw.mission, icon: '🎯', color: 'bg-indigo-50 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-800' },
     { label: 'Vision', value: raw.vision, icon: '🚀', color: 'bg-purple-50 dark:bg-purple-950/30 border-purple-200 dark:border-purple-800' },
@@ -346,6 +352,20 @@ export default function BusinessPlanReportPage({ projectId, hideNavigation, over
           </TabsContent>
         )}
       </Tabs>
+
+      {/* Exit Strategy */}
+      {raw.exit_strategy && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              <Rocket className="w-4 h-4 text-primary" /> Exit Strategy
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground leading-relaxed">{raw.exit_strategy}</p>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Recommendations */}
       {raw.success_factors && (

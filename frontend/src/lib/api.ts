@@ -1,6 +1,15 @@
 import axios from 'axios'
 
-const BASE_URL = import.meta.env.VITE_API_URL || '/api/v1'
+function resolveBaseUrl(): string {
+  const raw = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '')
+  if (!raw) return '/api/v1'
+  if (/^https?:\/\//i.test(raw) && !raw.endsWith('/api/v1')) {
+    return raw.endsWith('/api') ? `${raw}/v1` : `${raw}/api/v1`
+  }
+  return raw
+}
+
+const BASE_URL = resolveBaseUrl()
 
 // ── Dev-mode logging ─────────────────────────────────────────────────────────
 if (import.meta.env.DEV) {

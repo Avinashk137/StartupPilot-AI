@@ -5,7 +5,7 @@ import logging
 import traceback
 
 from ..core.dependencies import get_current_user
-from ..core.supabase_client import supabase_client, supabase_admin, create_fresh_public_client
+from ..core.supabase_client import supabase_admin, create_fresh_public_client
 from ..core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -146,6 +146,11 @@ def _parse_supabase_auth_error(e: Exception) -> str:
         return "Your session token has expired. Please sign in again."
 
     # Network / config errors
+    if "user not allowed" in lower or "not_admin" in lower:
+        return (
+            "Admin operation requires SUPABASE_SECRET_KEY in backend/.env to be set "
+            "to your Secret key (sb_secret_...)."
+        )
     if "connection" in lower or "network" in lower or "timeout" in lower:
         return "Unable to connect to the authentication service. Please check your internet connection."
     if "missing" in lower and ("url" in lower or "key" in lower):

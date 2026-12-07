@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
+import { toast } from 'sonner'
 import { 
   FileText, TrendingUp, DollarSign, Users, Megaphone, 
   Search, X, Play, RefreshCw, AlertCircle, ChevronLeft, Calendar, Download
@@ -53,6 +55,7 @@ const REPORT_TYPES = [
 ]
 
 export default function ReportsPage() {
+  const navigate = useNavigate()
   const [projects, setProjects] = useState<Project[]>([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
@@ -109,8 +112,9 @@ export default function ReportsPage() {
         await api.post(`/projects/${projectId}/run`, { resume_mode: true })
       }
       setRefreshTrigger(prev => prev + 1)
-    } catch (err) {
+    } catch (err: any) {
       console.error(`Failed to ${action} project`, err)
+      toast.error(err?.response?.data?.error || err?.response?.data?.detail || `Failed to ${action} analysis`)
     }
   }
 
@@ -329,8 +333,8 @@ export default function ReportsPage() {
 
                     {status === 'draft' && (
                       <>
-                        <Button variant="outline" size="sm" onClick={() => window.location.href = `/projects/create?draft=${project.id}`}>
-                          Continue Editing
+                        <Button variant="outline" size="sm" onClick={() => navigate(`/projects/${project.id}`)}>
+                          Open Project
                         </Button>
                         <Button variant="default" size="sm" onClick={() => handleAction(project.id, 'resume')}>
                           <Play className="w-4 h-4 mr-2" /> Run Analysis

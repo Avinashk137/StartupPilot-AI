@@ -1,30 +1,15 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { Outlet } from 'react-router-dom'
 import { Sidebar } from './Sidebar'
 import { Navbar } from './Navbar'
-
-type Theme = 'light' | 'dark'
+import { useTheme } from '@/providers/theme-provider'
 
 export function DashboardLayout() {
-  const [theme, setTheme] = useState<Theme>(() => {
-    const stored = localStorage.getItem('theme') as Theme | null
-    if (stored) return stored
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-  })
+  const { resolvedTheme, setTheme } = useTheme()
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
 
-  useEffect(() => {
-    const root = document.documentElement
-    if (theme === 'dark') {
-      root.classList.add('dark')
-    } else {
-      root.classList.remove('dark')
-    }
-    localStorage.setItem('theme', theme)
-  }, [theme])
-
   const toggleTheme = () => {
-    setTheme((t) => (t === 'dark' ? 'light' : 'dark'))
+    setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')
   }
 
   return (
@@ -37,7 +22,7 @@ export function DashboardLayout() {
 
       {/* Main Content */}
       <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-        <Navbar theme={theme} onThemeToggle={toggleTheme} />
+        <Navbar theme={resolvedTheme} onThemeToggle={toggleTheme} />
         <main className="flex-1 overflow-auto">
           <div className="p-6">
             <Outlet />

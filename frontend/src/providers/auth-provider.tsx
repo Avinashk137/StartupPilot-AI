@@ -1,12 +1,8 @@
-import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react'
+import React, { createContext, useContext, useEffect, useState, useCallback } from 'react'
 import api from '@/lib/api'
 
 // Whether to emit verbose auth debug logs to the browser console
 const AUTH_DEBUG = import.meta.env.DEV
-
-// How many times to try the health check before showing a "taking long" message
-const MAX_QUICK_ATTEMPTS = 10   // 0–30 seconds (every 3 seconds)
-const MAX_TOTAL_ATTEMPTS = 40   // ~2 minutes total
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -74,150 +70,6 @@ export function extractErrorMessage(err: unknown, fallback: string): string {
   return fallback
 }
 
-// ── Backend Splash Screen ──────────────────────────────────────────────────────
-
-function BackendLoadingScreen({ attempt, maxAttempts }: { attempt: number; maxAttempts: number }) {
-  const isLate = attempt > MAX_QUICK_ATTEMPTS
-  const isFailed = attempt >= maxAttempts
-
-  return (
-    <div
-      style={{
-        minHeight: '100vh',
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: 'linear-gradient(135deg, #0f172a 0%, #1e1b4b 50%, #0f172a 100%)',
-        fontFamily: "'Inter', system-ui, sans-serif",
-        color: '#e2e8f0',
-        gap: '32px',
-        padding: '24px',
-      }}
-    >
-      {/* Animated logo */}
-      <div style={{ position: 'relative', width: 80, height: 80 }}>
-        <div
-          style={{
-            position: 'absolute',
-            inset: 0,
-            borderRadius: '50%',
-            background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
-            opacity: 0.25,
-            animation: 'ping 1.5s cubic-bezier(0,0,0.2,1) infinite',
-          }}
-        />
-        <div
-          style={{
-            position: 'relative',
-            width: 80,
-            height: 80,
-            borderRadius: '50%',
-            background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            boxShadow: '0 0 40px rgba(99,102,241,0.4)',
-          }}
-        >
-          <svg width={40} height={40} viewBox="0 0 24 24" fill="none">
-            <path d="M12 2L2 7l10 5 10-5-10-5z" fill="white" opacity={0.9} />
-            <path d="M2 17l10 5 10-5M2 12l10 5 10-5" stroke="white" strokeWidth={2} strokeLinecap="round" />
-          </svg>
-        </div>
-      </div>
-
-      {/* Title */}
-      <div style={{ textAlign: 'center' }}>
-        <h1 style={{ fontSize: 28, fontWeight: 700, margin: 0, letterSpacing: '-0.5px' }}>
-          StartupPilot AI
-        </h1>
-        <p style={{ color: '#94a3b8', marginTop: 8, fontSize: 15 }}>
-          Autonomous Business Builder
-        </p>
-      </div>
-
-      {/* Status message */}
-      <div
-        style={{
-          background: 'rgba(255,255,255,0.05)',
-          border: '1px solid rgba(255,255,255,0.1)',
-          borderRadius: 12,
-          padding: '20px 32px',
-          textAlign: 'center',
-          maxWidth: 400,
-        }}
-      >
-        {isFailed ? (
-          <>
-            <p style={{ color: '#f87171', fontWeight: 600, margin: 0 }}>
-              ⚠️ Backend Unreachable
-            </p>
-            <p style={{ color: '#94a3b8', fontSize: 13, marginTop: 8 }}>
-              Could not connect after {maxAttempts} attempts.
-              <br />
-              Make sure the backend server is running:
-            </p>
-            <code
-              style={{
-                display: 'block',
-                marginTop: 12,
-                padding: '8px 16px',
-                background: 'rgba(0,0,0,0.3)',
-                borderRadius: 6,
-                fontSize: 12,
-                color: '#a5f3fc',
-              }}
-            >
-              npm run dev
-            </code>
-          </>
-        ) : (
-          <>
-            <p style={{ color: '#a5b4fc', fontWeight: 600, margin: 0 }}>
-              {isLate ? '⏳ Backend is starting up...' : '🔄 Connecting to backend...'}
-            </p>
-            <p style={{ color: '#64748b', fontSize: 13, marginTop: 8 }}>
-              {isLate
-                ? 'This is taking longer than usual. The server may be cold-starting.'
-                : 'Waiting for the API server to become ready.'}
-            </p>
-            {/* Progress bar */}
-            <div
-              style={{
-                marginTop: 16,
-                height: 4,
-                background: 'rgba(255,255,255,0.1)',
-                borderRadius: 2,
-                overflow: 'hidden',
-              }}
-            >
-              <div
-                style={{
-                  height: '100%',
-                  width: `${Math.min((attempt / maxAttempts) * 100, 95)}%`,
-                  background: 'linear-gradient(90deg, #6366f1, #8b5cf6)',
-                  borderRadius: 2,
-                  transition: 'width 0.5s ease',
-                }}
-              />
-            </div>
-            <p style={{ color: '#475569', fontSize: 12, marginTop: 8 }}>
-              Attempt {attempt} / {maxAttempts}
-            </p>
-          </>
-        )}
-      </div>
-
-      <style>{`
-        @keyframes ping {
-          75%, 100% { transform: scale(2); opacity: 0; }
-        }
-      `}</style>
-    </div>
-  )
-}
-
 // ── Context ────────────────────────────────────────────────────────────────────
 
 const AuthContext = createContext<AuthContextValue | null>(null)
@@ -225,57 +77,6 @@ const AuthContext = createContext<AuthContextValue | null>(null)
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [isLoading, setIsLoading] = useState(true)
-  const [isBackendReady, setIsBackendReady] = useState(false)
-  const attemptRef = useRef(0)
-  const [attempt, setAttempt] = useState(0)
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
-
-  const checkHealth = useCallback(async (): Promise<boolean> => {
-    try {
-      const baseURL = import.meta.env.VITE_API_URL
-        ? import.meta.env.VITE_API_URL.replace('/v1', '')
-        : '/api'
-      const res = await fetch(`${baseURL}/health`, { signal: AbortSignal.timeout(5000) })
-      if (!res.ok) return false
-      const data = await res.json()
-      // Accept both "healthy" and "degraded" — degraded means DB is up but AI keys may be missing
-      return data.status === 'healthy' || data.status === 'degraded'
-    } catch {
-      return false
-    }
-  }, [])
-
-  useEffect(() => {
-    let cancelled = false
-
-    const poll = async () => {
-      attemptRef.current += 1
-      const n = attemptRef.current
-      if (!cancelled) setAttempt(n)
-
-      if (n > MAX_TOTAL_ATTEMPTS) {
-        if (intervalRef.current) clearInterval(intervalRef.current)
-        return
-      }
-
-      const healthy = await checkHealth()
-      if (healthy && !cancelled) {
-        if (intervalRef.current) clearInterval(intervalRef.current)
-        setIsBackendReady(true)
-        if (AUTH_DEBUG) console.log('[Auth] Backend ready after', n, 'attempts')
-      }
-    }
-
-    // Immediate first check
-    poll()
-    // Then poll every 3 seconds
-    intervalRef.current = setInterval(poll, 3000)
-
-    return () => {
-      cancelled = true
-      if (intervalRef.current) clearInterval(intervalRef.current)
-    }
-  }, [checkHealth])
 
   const fetchUser = useCallback(async () => {
     try {
@@ -291,9 +92,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
-  // Restore session on mount once backend is ready
+  // Restore session immediately on mount without blocking UI on a backend health splash screen
   useEffect(() => {
-    if (!isBackendReady) return
     const token = sessionStorage.getItem('access_token')
     if (AUTH_DEBUG) {
       console.log('[Auth] Initializing — stored access_token:', token ? `${token.substring(0, 20)}...` : 'none')
@@ -303,7 +103,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } else {
       setIsLoading(false)
     }
-  }, [fetchUser, isBackendReady])
+  }, [fetchUser])
 
   const login = async (email: string, password: string): Promise<void> => {
     if (AUTH_DEBUG) console.log('[Auth] Login attempt:', email)
@@ -367,11 +167,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshUser = async (): Promise<void> => {
     await fetchUser()
-  }
-
-  // Show branded loading screen while waiting for backend
-  if (!isBackendReady) {
-    return <BackendLoadingScreen attempt={attempt} maxAttempts={MAX_TOTAL_ATTEMPTS} />
   }
 
   return (

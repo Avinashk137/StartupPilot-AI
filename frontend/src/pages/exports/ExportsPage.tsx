@@ -120,7 +120,7 @@ export default function ExportsPage() {
   const handleDownloadServer = async (exp: any, format: string) => {
     try {
       toast({ title: `Generating ${format.toUpperCase()}...` });
-      const filename = `${exp.project_name.replace(/ /g, '_')}_${exp.report_type}.${format}`;
+      const filename = `${(exp.project_name || 'Project').replace(/ /g, '_')}_${exp.report_type}.${format}`;
       await downloadService.downloadFromServer(exp.id, format, filename);
       fetchStats();
       fetchReports(); // Update download count
@@ -184,10 +184,14 @@ export default function ExportsPage() {
   };
 
   const handleShare = (exp: any) => {
-    // Generate a fake share link for now
-    const link = `${window.location.origin}/share/export/${exp.id}`;
+    const routeMap: Record<string, string> = {
+      business_plan: 'business-plan',
+      finance: 'financial',
+    };
+    const slug = routeMap[exp.report_type] || exp.report_type;
+    const link = `${window.location.origin}/projects/${exp.project_id}/reports/${slug}`;
     navigator.clipboard.writeText(link);
-    toast({ title: "Share link copied (View Only)" });
+    toast({ title: "Report link copied to clipboard" });
   };
 
   const getStatusBadge = (status: string) => {
@@ -490,7 +494,7 @@ export default function ExportsPage() {
             ) : previewExport?.content_raw && typeof previewExport.content_raw === 'object' ? (
               (() => {
                 const dataToPass = previewExport.content_raw;
-                const projectToPass = { business_name: previewExport.project_name, industry: previewExport.industry, country: 'Unknown' };
+                const projectToPass = { business_name: previewExport.project_name, industry: previewExport.industry, country: previewExport.country || 'India' };
                 const metaToPass = { version: previewExport.version, updated_at: previewExport.created_at, provider_used: previewExport.generated_by };
                 
                 switch(previewExport.report_type) {

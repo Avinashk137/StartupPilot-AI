@@ -5,12 +5,12 @@ Endpoints:
   GET  /settings  → Fetch user settings (auto-creates defaults if missing)
   PUT  /settings  → Partial-update user settings (merge, not replace)
 """
-from fastapi import APIRouter, Depends, HTTPException, Body
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Any, Dict
 import structlog
 
-from ..core.supabase_client import supabase_admin
+from ..core.supabase_client import supabase_admin, resolve_db_client
 from ..core.dependencies import get_current_user
 
 router = APIRouter(prefix="/settings", tags=["Settings"])
@@ -61,16 +61,17 @@ async def get_settings(current_user = Depends(get_current_user)):
     Fetch the current user's settings.
     If no row exists, creates one with defaults and returns them.
     """
-    user_id = current_user.id
+    user_id = str(current_user.id)
 
     try:
-        res = supabase_admin.table("user_settings") \
+        db = resolve_db_client(supabase_admin)
+        res = db.table("user_settings") \
             .select("*") \
             .eq("user_id", user_id) \
             .maybe_single() \
             .execute()
 
-        if res.data:
+        if res and getattr(res, "data", None):
             # Merge stored data with defaults (in case new columns were added)
             merged = {**DEFAULT_SETTINGS, **{k: v for k, v in res.data.items()
                                               if k in ALLOWED_FIELDS and v is not None}}
@@ -78,7 +79,7 @@ async def get_settings(current_user = Depends(get_current_user)):
 
         # No row yet — upsert defaults
         new_row = {"user_id": user_id, **DEFAULT_SETTINGS}
-        supabase_admin.table("user_settings").upsert(new_row).execute()
+        db.table("user_settings").upsert(new_row).execute()
         return DEFAULT_SETTINGS
 
     except Exception as e:
@@ -100,7 +101,7 @@ async def update_settings(
     Only fields listed in ALLOWED_FIELDS are accepted.
     Unknown fields are silently ignored to prevent injection.
     """
-    user_id = current_user.id
+    user_id = str(current_user.id)
     
     # Extract dict from Pydantic model, including extra fields
     updates_dict = updates.model_dump(exclude_unset=True)
@@ -113,20 +114,21 @@ async def update_settings(
         raise HTTPException(status_code=400, detail="No valid settings fields provided.")
 
     try:
+        db = resolve_db_client(supabase_admin)
         # Upsert: create row if missing, otherwise merge-update
-        supabase_admin.table("user_settings").upsert(
+        db.table("user_settings").upsert(
             {"user_id": user_id, **safe_updates},
             on_conflict="user_id"
         ).execute()
 
         # Fetch and return the complete updated settings
-        res = supabase_admin.table("user_settings") \
+        res = db.table("user_settings") \
             .select("*") \
             .eq("user_id", user_id) \
             .maybe_single() \
             .execute()
 
-        if res.data:
+        if res and getattr(res, "data", None):
             return {**DEFAULT_SETTINGS, **{k: v for k, v in res.data.items()
                                            if k in ALLOWED_FIELDS and v is not None}}
 
@@ -142,17 +144,18 @@ async def logout_all_devices(current_user = Depends(get_current_user)):
     """
     Increment the user's token_version to invalidate all existing sessions.
     """
-    user_id = current_user.id
+    user_id = str(current_user.id)
     try:
-        res = supabase_admin.table("user_settings") \
+        db = resolve_db_client(supabase_admin)
+        res = db.table("user_settings") \
             .select("token_version") \
             .eq("user_id", user_id) \
             .maybe_single() \
             .execute()
 
-        current_version = (res.data or {}).get("token_version", 0) or 0
+        current_version = (res.data or {}).get("token_version", 0) if (res and getattr(res, "data", None)) else 0
 
-        supabase_admin.table("user_settings").upsert(
+        db.table("user_settings").upsert(
             {"user_id": user_id, "token_version": current_version + 1},
             on_conflict="user_id"
         ).execute()

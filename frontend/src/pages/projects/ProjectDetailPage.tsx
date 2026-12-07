@@ -56,7 +56,7 @@ export default function ProjectDetailPage() {
       setAgentLogs(logsRes.data.data)
       setProjectStatus(statusRes.data.data)
 
-      if (projData.status === 'completed' || projData.status === 'failed' || projData.status === 'partial') {
+      if (projData.status !== 'draft') {
         const reportsRes = await api.get(`/projects/${id}/reports`)
         setReports(reportsRes.data.data)
       }
@@ -121,11 +121,14 @@ export default function ProjectDetailPage() {
     setRunning(true)
     setRunError(null)
     try {
-      await api.post(`/projects/${id}/run`)
+      const payload = project?.status === 'partial' ? { resume_mode: true } : {}
+      await api.post(`/projects/${id}/run`, payload)
+      setProject((p: any) => p ? { ...p, status: 'processing' } : p)
       // Immediately start polling
+      clearInterval(pollingRef.current)
       pollingRef.current = setInterval(pollStatus, 2000)
     } catch (err: any) {
-      const msg = err?.response?.data?.detail || err?.message || 'Failed to start analysis'
+      const msg = err?.response?.data?.error || err?.response?.data?.detail || err?.message || 'Failed to start analysis'
       setRunError(msg)
       setRunning(false)
     }
@@ -145,6 +148,7 @@ export default function ProjectDetailPage() {
       pollingRef.current = setInterval(pollStatus, 2000)
     } catch (err: any) {
       console.error("Failed to regenerate report:", err)
+      setRunError(err?.response?.data?.error || err?.response?.data?.detail || 'Failed to regenerate report')
       setRegeneratingReport(null)
       loadProject() // Reload to restore state if it immediately fails
     }
@@ -187,7 +191,7 @@ export default function ProjectDetailPage() {
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
           <div className="flex items-start gap-4">
             <div className="w-12 h-12 rounded-xl gradient-brand flex items-center justify-center text-white font-bold text-lg shrink-0">
-              {project.business_name[0]}
+              {project.business_name?.[0] || 'P'}
             </div>
             <div>
               <h1 className="text-2xl font-bold text-foreground">{project.business_name}</h1>

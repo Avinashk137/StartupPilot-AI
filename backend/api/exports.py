@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 import structlog
 
 from ..core.dependencies import get_current_user
-from ..core.supabase_client import supabase_admin
+from ..core.supabase_client import supabase_admin, resolve_db_client
+from .reports import _dict_to_markdown
 
 logger = structlog.get_logger()
 router = APIRouter(tags=["Exports"])
@@ -17,11 +18,12 @@ async def get_export_stats(
     current_user = Depends(get_current_user),
 ):
     try:
+        db = resolve_db_client(supabase_admin)
         user_id = current_user.id
         
         # We can't do complex aggregates easily via PostgREST without an RPC, 
         # so we'll fetch basic metrics by querying the table (only non-deleted).
-        res = supabase_admin.table("exports").select("status, download_count").eq("user_id", str(user_id)).eq("is_deleted", False).execute()
+        res = db.table("exports").select("status, download_count").eq("user_id", str(user_id)).eq("is_deleted", False).execute()
         
         records = res.data or []
         total = len(records)
@@ -30,7 +32,7 @@ async def get_export_stats(
         failed = sum(1 for r in records if r.get("status") == "failed")
         downloads = sum(r.get("download_count") or 0 for r in records)
         
-        last_res = supabase_admin.table("exports").select("created_at").eq("user_id", str(user_id)).eq("is_deleted", False).order("created_at", desc=True).limit(1).execute()
+        last_res = db.table("exports").select("created_at").eq("user_id", str(user_id)).eq("is_deleted", False).order("created_at", desc=True).limit(1).execute()
         last_date = last_res.data[0].get("created_at") if last_res.data else None
         
         return {
@@ -58,9 +60,10 @@ async def list_exports(
     current_user = Depends(get_current_user),
 ):
     try:
+        db = resolve_db_client(supabase_admin)
         user_id = current_user.id
         
-        query = supabase_admin.table("exports").select("id, project_id, project_name, industry, country, report_type, status, generated_by, version, download_count, created_at, updated_at", count="exact")
+        query = db.table("exports").select("id, project_id, project_name, industry, country, report_type, status, generated_by, version, download_count, created_at, updated_at", count="exact")
         query = query.eq("user_id", str(user_id)).eq("is_deleted", False)
         
         if status and status.lower() != "all":
@@ -108,10 +111,14 @@ async def preview_export(
     current_user = Depends(get_current_user),
 ):
     try:
-        res = supabase_admin.table("exports").select("content, markdown, html").eq("id", export_id).eq("user_id", str(current_user.id)).execute()
+        db = resolve_db_client(supabase_admin)
+        res = db.table("exports").select("content, markdown, html").eq("id", export_id).eq("user_id", str(current_user.id)).eq("is_deleted", False).execute()
         if not res.data:
             raise HTTPException(status_code=404, detail="Export not found")
-        return res.data[0]
+        row = res.data[0]
+        if not row.get("markdown") and isinstance(row.get("content"), dict):
+            row["markdown"] = _dict_to_markdown(row["content"])
+        return row
     except HTTPException:
         raise
     except Exception as e:
@@ -123,7 +130,8 @@ async def delete_export(
     current_user = Depends(get_current_user),
 ):
     try:
-        res = supabase_admin.table("exports").update({"is_deleted": True}).eq("id", export_id).eq("user_id", str(current_user.id)).execute()
+        db = resolve_db_client(supabase_admin)
+        res = db.table("exports").update({"is_deleted": True}).eq("id", export_id).eq("user_id", str(current_user.id)).execute()
         if not res.data:
             raise HTTPException(status_code=404, detail="Export not found")
         return {"success": True}
@@ -143,21 +151,23 @@ async def download_export(
         raise HTTPException(status_code=400, detail=f"Format {format} not supported")
         
     try:
-        res = supabase_admin.table("exports").select("*").eq("id", export_id).eq("user_id", str(current_user.id)).execute()
+        db = resolve_db_client(supabase_admin)
+        res = db.table("exports").select("*").eq("id", export_id).eq("user_id", str(current_user.id)).execute()
         if not res.data:
             raise HTTPException(status_code=404, detail="Export not found")
             
         export = res.data[0]
         content = export.get("content") or {}
-        project_name = export.get("project_name", "Project")
-        report_type = export.get("report_type", "report")
+        if not isinstance(content, dict):
+            content = {"report": content}
+        project_name = export.get("project_name") or "Project"
+        report_type = export.get("report_type") or "report"
         
         filename = f"{project_name.replace(' ', '_')}_{report_type}.{format}"
         file_stream = io.BytesIO()
         
         if format == "docx":
             from docx import Document
-            from docx.shared import Pt, RGBColor
             from docx.enum.text import WD_ALIGN_PARAGRAPH
             
             doc = Document()
@@ -167,19 +177,20 @@ async def download_export(
             doc.add_paragraph(f"Generated on: {datetime.now().strftime('%Y-%m-%d')}")
             
             def process_dict(d, level=1):
+                safe_level = min(level, 9)
                 for k, v in d.items():
                     if isinstance(v, dict):
-                        doc.add_heading(k.replace('_', ' ').title(), level=level)
+                        doc.add_heading(str(k).replace('_', ' ').title(), level=safe_level)
                         process_dict(v, level + 1)
                     elif isinstance(v, list):
-                        doc.add_heading(k.replace('_', ' ').title(), level=level)
+                        doc.add_heading(str(k).replace('_', ' ').title(), level=safe_level)
                         for item in v:
                             if isinstance(item, dict):
                                 process_dict(item, level + 2)
                             else:
                                 doc.add_paragraph(str(item), style='List Bullet')
                     else:
-                        doc.add_heading(k.replace('_', ' ').title(), level=level)
+                        doc.add_heading(str(k).replace('_', ' ').title(), level=safe_level)
                         doc.add_paragraph(str(v))
                         
             process_dict(content)
@@ -188,7 +199,6 @@ async def download_export(
             
         elif format == "pptx":
             from pptx import Presentation
-            from pptx.util import Inches
             
             prs = Presentation()
             
@@ -200,22 +210,45 @@ async def download_export(
             subtitle.text = f"StartupPilot AI Export\nGenerated: {datetime.now().strftime('%Y-%m-%d')}"
             
             bullet_slide_layout = prs.slide_layouts[1]
-            for key, value in content.items():
-                if isinstance(value, str):
-                    slide = prs.slides.add_slide(bullet_slide_layout)
-                    shapes = slide.shapes
-                    title_shape = shapes.title
-                    body_shape = shapes.placeholders[1]
-                    title_shape.text = key.replace('_', ' ').title()
-                    tf = body_shape.text_frame
-                    
-                    sentences = [s.strip() for s in value.split('.') if len(s.strip()) > 5]
-                    for i, s in enumerate(sentences[:6]):
-                        if i == 0:
-                            tf.text = s + "."
+
+            def format_slide_lines(val) -> list[str]:
+                lines: list[str] = []
+                if isinstance(val, str):
+                    lines.extend(s.strip() + "." for s in val.split(".") if len(s.strip()) > 3)
+                elif isinstance(val, dict):
+                    for sub_k, sub_v in val.items():
+                        label = str(sub_k).replace("_", " ").title()
+                        if isinstance(sub_v, list):
+                            lines.append(f"{label}: {', '.join(str(x) for x in sub_v[:4])}")
+                        elif isinstance(sub_v, dict):
+                            summary = ", ".join(f"{k}: {v}" for k, v in list(sub_v.items())[:4])
+                            lines.append(f"{label}: {summary}")
                         else:
-                            p = tf.add_paragraph()
-                            p.text = s + "."
+                            lines.append(f"{label}: {sub_v}")
+                elif isinstance(val, list):
+                    for item in val[:6]:
+                        if isinstance(item, dict):
+                            summary = " | ".join(f"{k.replace('_', ' ').title()}: {v}" for k, v in list(item.items())[:4])
+                            lines.append(summary[:200])
+                        else:
+                            lines.append(str(item)[:200])
+                elif val is not None:
+                    lines.append(str(val))
+                return [ln for ln in lines if ln.strip()][:7]
+
+            for key, value in content.items():
+                slide_lines = format_slide_lines(value)
+                if not slide_lines:
+                    continue
+                slide = prs.slides.add_slide(bullet_slide_layout)
+                slide.shapes.title.text = str(key).replace('_', ' ').title()
+                tf = slide.placeholders[1].text_frame
+                for i, line_text in enumerate(slide_lines):
+                    if i == 0:
+                        tf.text = line_text
+                    else:
+                        p = tf.add_paragraph()
+                        p.text = line_text
             
             prs.save(file_stream)
             media_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
@@ -245,7 +278,7 @@ async def download_export(
             file_stream.seek(0)
             csv_data = file_stream.getvalue()
             
-            supabase_admin.table("exports").update({
+            db.table("exports").update({
                 "download_count": (export.get("download_count") or 0) + 1,
                 "last_downloaded": datetime.now(timezone.utc).isoformat()
             }).eq("id", export_id).execute()
@@ -258,7 +291,7 @@ async def download_export(
 
         file_stream.seek(0)
         
-        supabase_admin.table("exports").update({
+        db.table("exports").update({
             "download_count": (export.get("download_count") or 0) + 1,
             "last_downloaded": datetime.now(timezone.utc).isoformat()
         }).eq("id", export_id).execute()

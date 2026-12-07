@@ -32,7 +32,7 @@ export default function NotificationsPage() {
     }
   }
 
-  const markRead = async (id: number) => {
+  const markRead = async (id: string | number) => {
     try {
       await api.put(`/dashboard/notifications/${id}/read`)
       load()

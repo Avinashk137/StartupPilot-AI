@@ -1,5 +1,6 @@
 import asyncio
 import sys
+import time
 from typing import Optional, List, Dict
 import structlog
 from enum import Enum
@@ -41,6 +42,7 @@ class AIService:
     def __init__(self):
         self._providers: Dict[str, BaseAIProvider] = {}
         self._provider_states: Dict[str, ProviderState] = {}
+        self._provider_cooldowns: Dict[str, float] = {}
         self._primary_provider: Optional[str] = settings.PRIMARY_AI_PROVIDER
         self._secondary_provider: Optional[str] = getattr(settings, 'SECONDARY_AI_PROVIDER', None)
         self._fallback_order: List[str] = settings.ai_fallback_list
@@ -91,35 +93,40 @@ class AIService:
         """Return a list of provider names that are currently HEALTHY."""
         return [name for name, state in self._provider_states.items() if state == ProviderState.HEALTHY]
 
+    def _refresh_cooldowns(self):
+        """Restore providers whose rate-limit cooldown has expired."""
+        now = time.time()
+        for name, until in list(self._provider_cooldowns.items()):
+            if now >= until:
+                self._provider_cooldowns.pop(name, None)
+                if self._provider_states.get(name) in (ProviderState.QUOTA_EXHAUSTED, ProviderState.RATE_LIMITED):
+                    self._provider_states[name] = ProviderState.HEALTHY
+
     def _get_ordered_providers(self, preferred_provider: Optional[str] = None) -> List[str]:
-        """Get providers ordered by preference, health, and load balancing"""
+        """Get providers ordered by preference and health, skipping UNAVAILABLE/cooldowns."""
+        self._refresh_cooldowns()
+        priority_chain = list(
+            dict.fromkeys(
+                ([preferred_provider] if preferred_provider else [])
+                + ([self._primary_provider] if self._primary_provider else [])
+                + ([self._secondary_provider] if self._secondary_provider else [])
+                + list(self._fallback_order)
+            )
+        )
         ordered = []
-        
-        # 1. Preferred provider if healthy
-        if preferred_provider and self._provider_states.get(preferred_provider) == ProviderState.HEALTHY:
-            ordered.append(preferred_provider)
-            
-        # 2. Get all other healthy providers in fallback order
-        healthy_fallbacks = []
-        for p in self._fallback_order:
-            if p not in ordered and self._provider_states.get(p) == ProviderState.HEALTHY:
-                healthy_fallbacks.append(p)
-                
-        # 3. Apply round robin to the healthy fallbacks
-        if healthy_fallbacks:
-            n = len(healthy_fallbacks)
-            idx = self._round_robin_index % n
-            self._round_robin_index += 1
-            # Shift list so it starts from idx
-            rotated = healthy_fallbacks[idx:] + healthy_fallbacks[:idx]
-            ordered.extend(rotated)
-            
-        # 4. Append providers that are Rate Limited or Retrying (might recover)
-        for p in self._fallback_order:
-            state = self._provider_states.get(p)
-            if p not in ordered and state in (ProviderState.RATE_LIMITED, ProviderState.RETRYING):
+
+        # 1. Healthy providers in priority order
+        for p in priority_chain:
+            if p in self._providers and self._provider_states.get(p) == ProviderState.HEALTHY:
                 ordered.append(p)
-                
+
+        # 2. Fallback to providers not permanently disabled or billing-exhausted
+        if not ordered:
+            for p in priority_chain:
+                state = self._provider_states.get(p)
+                if p in self._providers and state in (ProviderState.RATE_LIMITED, ProviderState.RETRYING):
+                    ordered.append(p)
+
         return ordered
 
     async def generate(
@@ -129,10 +136,10 @@ class AIService:
         temperature: float = 0.7,
         max_tokens: int = 16384,
         preferred_provider: Optional[str] = None,
-        max_retries: int = 2,
+        max_retries: int = 1,
     ) -> AIResponse:
         """
-        Generate AI response with automatic fallback and health tracking.
+        Generate AI response with fast, non-blocking automatic failover across providers.
         """
         if not self._initialized:
             await self._initialize_providers()
@@ -140,11 +147,28 @@ class AIService:
         ordered_providers = self._get_ordered_providers(preferred_provider)
 
         if not ordered_providers:
-            # Fallback: if all providers are marked rate-limited/exhausted, try any configured provider anyway
-            ordered_providers = [name for name in self._fallback_order if name in self._providers and self._providers[name]._api_key]
+            # All providers exhausted/unavailable; check whether any non-permanent providers exist
+            candidate_chain = list(
+                dict.fromkeys(
+                    ([self._primary_provider] if self._primary_provider else [])
+                    + ([self._secondary_provider] if self._secondary_provider else [])
+                    + list(self._fallback_order)
+                )
+            )
+            ordered_providers = [
+                name
+                for name in candidate_chain
+                if name in self._providers
+                and self._providers[name]._api_key
+                and self._provider_states.get(name) not in (ProviderState.UNAVAILABLE, ProviderState.QUOTA_EXHAUSTED)
+            ]
 
         if not ordered_providers:
-            raise AIServiceException("No AI providers are currently healthy or configured.")
+            raise AIServiceException(
+                "No AI providers are currently healthy or have active credits. "
+                "Check GEMINI_API_KEY / OPENAI_API_KEY / GROQ_API_KEY in backend/.env.",
+                retryable=False,
+            )
 
         diagnostics = {
             "configured_providers": self.get_available_providers(),
@@ -152,22 +176,25 @@ class AIService:
         }
 
         last_error = None
+        saw_retryable = False
+        # When multiple providers are available, try each once and fail over immediately;
+        # only do an in-provider retry when a single provider is configured.
+        per_provider_retries = max_retries if len(ordered_providers) == 1 else 0
+
         for provider_name in ordered_providers:
             provider = self._providers.get(provider_name)
             if provider is None:
                 continue
-            
-            current_max_retries = 1 if provider_name == "gemini" else (2 if provider_name == "openai" else max_retries)
 
-            for attempt in range(current_max_retries + 1):
+            for attempt in range(per_provider_retries + 1):
                 try:
                     logger.info(
-                        f"Attempting generation",
+                        "Attempting generation",
                         provider=provider_name,
                         attempt=attempt + 1,
                         state=self._provider_states[provider_name].value
                     )
-                    
+
                     self._provider_states[provider_name] = ProviderState.RETRYING if attempt > 0 else self._provider_states[provider_name]
 
                     response = await provider.generate(
@@ -187,7 +214,6 @@ class AIService:
                     })
 
                     if response.success and response.content:
-                        # Mark healthy on success
                         self._provider_states[provider_name] = ProviderState.HEALTHY
                         logger.info(
                             "AI generation successful",
@@ -202,37 +228,44 @@ class AIService:
 
                     last_error = response.error
                     error_type = getattr(response, 'error_type', None)
-                    
+
                     logger.warning(
                         f"Provider {provider_name} returned empty/failed response",
                         error=last_error,
                         error_type=error_type.value if error_type else "UNKNOWN",
                         attempt=attempt + 1,
                     )
-                    
-                    if error_type == ErrorType.UNAUTHORIZED:
-                        # App bug or invalid key - do not retry on this provider, failover immediately
-                        logger.warning(f"Provider {provider_name} unauthorized. Failing over immediately.")
+
+                    if error_type in (ErrorType.UNAUTHORIZED, ErrorType.MODEL_NOT_FOUND):
+                        logger.warning(f"Provider {provider_name} unrecoverable ({error_type.value}). Failing over immediately.")
                         self._provider_states[provider_name] = ProviderState.UNAVAILABLE
                         break
+                    elif error_type == ErrorType.QUOTA_EXHAUSTED:
+                        logger.warning(f"Provider {provider_name} has no credits/quota left. Cooling down for 600s and failing over.")
+                        self._provider_states[provider_name] = ProviderState.QUOTA_EXHAUSTED
+                        self._provider_cooldowns[provider_name] = time.time() + 600
+                        break
                     elif error_type == ErrorType.RATE_LIMIT:
+                        saw_retryable = True
                         self._provider_states[provider_name] = ProviderState.RATE_LIMITED
-                        if attempt < current_max_retries:
-                            wait = 10
-                            logger.info(f"Provider {provider_name} rate limited. Waiting {wait}s before retry.")
-                            await asyncio.sleep(wait)
+                        if attempt < per_provider_retries:
+                            await asyncio.sleep(3)
                             continue
-                        else:
-                            # Final rate limit hit, mark as quota exhausted for this run and failover
-                            logger.warning(f"Provider {provider_name} rate limited on final attempt. Failing over.")
-                            self._provider_states[provider_name] = ProviderState.QUOTA_EXHAUSTED
-                            break
+                        self._provider_cooldowns[provider_name] = time.time() + 30
+                        break
                     elif error_type in (ErrorType.TIMEOUT, ErrorType.SERVER_ERROR):
-                        if attempt >= current_max_retries:
-                            logger.warning(f"Provider {provider_name} persistent server error/timeout. Failing over.")
-                            break
+                        saw_retryable = True
+                        self._provider_states[provider_name] = ProviderState.RATE_LIMITED
+                        self._provider_cooldowns[provider_name] = time.time() + 20
+                        if attempt < per_provider_retries:
+                            await asyncio.sleep(2)
+                            continue
+                        break
+                    else:
+                        saw_retryable = True
 
                 except Exception as e:
+                    saw_retryable = True
                     last_error = str(e)
                     diagnostics["attempts"].append({
                         "provider": provider_name,
@@ -248,14 +281,13 @@ class AIService:
                         attempt=attempt + 1,
                     )
 
-                if attempt < current_max_retries:
-                    wait_seconds = 2 ** attempt  # exponential backoff
-                    await asyncio.sleep(wait_seconds)
+                if attempt < per_provider_retries:
+                    await asyncio.sleep(2 ** attempt)
 
-            logger.warning(f"Provider {provider_name} exhausted all retries or failed over, trying next provider", fallback_reason=last_error)
+            logger.warning(f"Provider {provider_name} failed over, trying next provider", fallback_reason=last_error)
 
         # All providers failed
-        raise AIServiceException(f"All AI providers failed. Last error: {last_error}")
+        raise AIServiceException(f"All AI providers failed. Last error: {last_error}", retryable=saw_retryable)
 
     async def generate_json(
         self,

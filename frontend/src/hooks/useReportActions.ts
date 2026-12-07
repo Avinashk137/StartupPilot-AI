@@ -93,7 +93,7 @@ export function useReportActions() {
     } finally {
       setIsCopying(false);
     }
-  }, [isCopying, toast]);
+  }, [isCopying]);
 
   const handlePrint = useCallback(async (
     reportType: string,
@@ -116,9 +116,9 @@ export function useReportActions() {
     setIsRegenerating(true);
     setRegenProgress(null);
 
+    const toastId = toast.loading('Starting regeneration...');
     try {
       await api.post(`/projects/${projectId}/reports/${reportType}/regenerate`);
-      toast.loading('Starting regeneration...');
       
       let attempts = 0;
       const maxAttempts = 60; // 120s
@@ -127,8 +127,8 @@ export function useReportActions() {
         attempts++;
         try {
           const res = await api.get(`/projects/${projectId}/reports/${reportType}`);
-          if (res.status === 202) {
-            const detail = res.data?.detail;
+          if (res.status === 202 || !res.data?.data) {
+            const detail = res.data?.error || res.data?.detail;
             if (detail && typeof detail === 'object') {
               setRegenProgress({
                 step: detail.progress_step || 'Regenerating...',
@@ -142,11 +142,11 @@ export function useReportActions() {
           clearInterval(poll);
           setIsRegenerating(false);
           setRegenProgress(null);
-          toast.success('Report updated successfully.');
+          toast.success('Report updated successfully.', { id: toastId });
           onSuccess?.();
         } catch (pollErr: any) {
           if (pollErr?.response?.status === 202) {
-            const detail = pollErr.response.data?.detail;
+            const detail = pollErr.response.data?.error || pollErr.response.data?.detail;
             if (detail && typeof detail === 'object') {
               setRegenProgress({
                 step: detail.progress_step || 'Regenerating...',
@@ -159,21 +159,23 @@ export function useReportActions() {
           clearInterval(poll);
           setIsRegenerating(false);
           setRegenProgress(null);
-          toast.error(pollErr?.response?.data?.detail || 'Regeneration failed.');
+          const errMsg = pollErr?.response?.data?.error || pollErr?.response?.data?.detail;
+          toast.error(typeof errMsg === 'string' ? errMsg : 'Regeneration failed.', { id: toastId });
         }
 
         if (attempts >= maxAttempts) {
           clearInterval(poll);
           setIsRegenerating(false);
-          toast.error('Timeout waiting for regeneration.');
+          toast.error('Timeout waiting for regeneration.', { id: toastId });
         }
       }, 2000);
       
     } catch (err: any) {
       setIsRegenerating(false);
-      toast.error(err?.response?.data?.detail || 'Failed to start regeneration.');
+      const errMsg = err?.response?.data?.error || err?.response?.data?.detail;
+      toast.error(typeof errMsg === 'string' ? errMsg : 'Failed to start regeneration.', { id: toastId });
     }
-  }, [isRegenerating, toast]);
+  }, [isRegenerating]);
 
   return {
     handleDownloadPDF,

@@ -30,7 +30,7 @@ def run_migration():
 
     # Check if column exists by trying to select it
     try:
-        result = supabase_admin.table("projects").select("input_hash").limit(1).execute()
+        supabase_admin.table("projects").select("input_hash").limit(1).execute()
         print("✓ Column 'input_hash' already exists. No migration needed.")
         return
     except Exception:

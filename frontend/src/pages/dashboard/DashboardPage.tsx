@@ -263,7 +263,7 @@ export default function DashboardPage() {
                   <div className="flex items-center justify-between p-3 rounded-lg hover:bg-accent transition-colors cursor-pointer">
                     <div className="flex items-center gap-3">
                       <div className="w-9 h-9 rounded-lg gradient-brand flex items-center justify-center text-white font-bold text-sm">
-                        {project.business_name[0]}
+                        {project.business_name?.[0] || 'P'}
                       </div>
                       <div>
                         <p className="text-sm font-medium text-foreground">{project.business_name}</p>

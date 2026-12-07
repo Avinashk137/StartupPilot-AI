@@ -12,14 +12,14 @@ Run this script once against your Supabase database.
 import os
 import sys
 from pathlib import Path
+from dotenv import load_dotenv
+import structlog
 
 # Allow running from project root
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from dotenv import load_dotenv
 load_dotenv(Path(__file__).parent.parent / ".env")
 
-import structlog
 logger = structlog.get_logger()
 
 SQL_MIGRATIONS = [
@@ -125,7 +125,7 @@ def run_migrations():
         try:
             # Use Supabase's RPC or direct SQL if available
             # For Supabase, we use postgrest-py to run raw SQL
-            result = client.rpc("exec_sql", {"sql": sql.strip()}).execute()
+            client.rpc("exec_sql", {"sql": sql.strip()}).execute()
             print(f"  [{i:02d}] ✅ {sql_preview}")
             succeeded += 1
         except Exception as e:
@@ -134,7 +134,7 @@ def run_migrations():
             # already defined or will be added manually via Supabase Studio.
             if "Could not find the function" in err or "does not exist" in err:
                 print(f"  [{i:02d}] ⚠️  {sql_preview}")
-                print(f"        NOTE: Cannot run raw SQL via RPC. Run manually in Supabase SQL editor.")
+                print("        NOTE: Cannot run raw SQL via RPC. Run manually in Supabase SQL editor.")
                 print(f"        SQL: {sql.strip()[:100]}")
             else:
                 print(f"  [{i:02d}] ❌ {sql_preview}")

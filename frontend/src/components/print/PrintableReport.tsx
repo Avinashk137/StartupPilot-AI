@@ -72,8 +72,12 @@ export default function PrintableReport({
     switch (reportType) {
       case 'research': return <ResearchReportPage {...props} />;
       case 'competitor': return <CompetitorReportPage {...props} />;
-      case 'business-plan': return <BusinessPlanReportPage {...props} />;
-      case 'finance': return <FinancialReportPage {...props} />;
+      case 'business-plan':
+      case 'business_plan':
+        return <BusinessPlanReportPage {...props} />;
+      case 'finance':
+      case 'financial':
+        return <FinancialReportPage {...props} />;
       case 'marketing': return <MarketingReportPage {...props} />;
       default: return <div>Unknown Report Type: {reportType}</div>;
     }

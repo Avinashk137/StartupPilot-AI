@@ -36,8 +36,9 @@ class UnprocessableException(StartupPilotException):
 
 class AIServiceException(Exception):
     """Raised when all AI providers fail"""
-    def __init__(self, message: str = "All AI providers failed"):
+    def __init__(self, message: str = "All AI providers failed", retryable: bool = True):
         self.message = message
+        self.retryable = retryable
         super().__init__(message)
 
 

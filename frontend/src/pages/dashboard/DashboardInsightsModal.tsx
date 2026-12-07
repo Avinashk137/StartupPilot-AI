@@ -74,19 +74,17 @@ export function DashboardInsightsModal({
     if (open) {
       setStatusFilter(initialFilter)
       loadProjects(initialFilter)
-      
-      const interval = setInterval(() => {
-        loadProjects(statusFilter, true)
-      }, 5000)
-      return () => clearInterval(interval)
     }
   }, [open, initialFilter])
 
   useEffect(() => {
-    if (open) {
-      loadProjects(statusFilter)
-    }
-  }, [statusFilter])
+    if (!open) return
+    loadProjects(statusFilter)
+    const interval = setInterval(() => {
+      loadProjects(statusFilter, true)
+    }, 5000)
+    return () => clearInterval(interval)
+  }, [open, statusFilter])
 
   const loadProjects = async (currentStatus: string, isBackground = false) => {
     if (!isBackground) setLoading(true)
@@ -102,7 +100,7 @@ export function DashboardInsightsModal({
     }
   }
 
-  const handleRun = async (projectId: number, options = {}) => {
+  const handleRun = async (projectId: string | number, options = {}) => {
     try {
       await api.post(`/projects/${projectId}/run`, options)
       loadProjects(statusFilter)
@@ -114,9 +112,9 @@ export function DashboardInsightsModal({
   // Filter & Sort Logic
   const filteredAndSortedProjects = projects
     .filter((p) =>
-      p.business_name.toLowerCase().includes(search.toLowerCase()) ||
-      p.industry.toLowerCase().includes(search.toLowerCase()) ||
-      p.country.toLowerCase().includes(search.toLowerCase())
+      (p.business_name || '').toLowerCase().includes(search.toLowerCase()) ||
+      (p.industry || '').toLowerCase().includes(search.toLowerCase()) ||
+      (p.country || '').toLowerCase().includes(search.toLowerCase())
     )
     .sort((a, b) => {
       if (sortBy === 'newest') return new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
@@ -229,7 +227,7 @@ export function DashboardInsightsModal({
                       <div className="flex items-start justify-between gap-4">
                         <div className="flex items-center gap-4 min-w-0">
                           <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white font-bold text-lg shrink-0 shadow-inner">
-                            {project.business_name[0]}
+                            {project.business_name?.[0] || 'P'}
                           </div>
                           <div className="min-w-0">
                             <h3 className="font-bold text-[22px] text-foreground truncate leading-tight tracking-tight transition-colors duration-200">{project.business_name}</h3>

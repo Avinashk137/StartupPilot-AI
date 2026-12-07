@@ -11,7 +11,7 @@ import { cn, formatRelativeTime } from '@/lib/utils'
 import api from '@/lib/api'
 
 interface Notification {
-  id: number
+  id: string | number
   type: string
   title: string
   message: string
@@ -50,7 +50,7 @@ export function DashboardNotificationsPopup({
     if (onOpenChange) onOpenChange(newOpen)
   }
 
-  const markAsRead = async (id: number) => {
+  const markAsRead = async (id: string | number) => {
     try {
       setNotifications(prev => prev.map(n => n.id === id ? { ...n, is_read: true } : n))
       await api.put(`/dashboard/notifications/${id}/read`)
@@ -68,7 +68,7 @@ export function DashboardNotificationsPopup({
     }
   }
 
-  const deleteNotification = async (id: number) => {
+  const deleteNotification = async (id: string | number) => {
     try {
       setNotifications(prev => prev.filter(n => n.id !== id))
       await api.delete(`/dashboard/notifications/${id}`)

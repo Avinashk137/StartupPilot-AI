@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { User, Save } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -19,6 +19,17 @@ export default function ProfilePage() {
   })
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
+
+  useEffect(() => {
+    if (user) {
+      setForm({
+        full_name: user.full_name || '',
+        bio: user.bio || '',
+        company: user.company || '',
+        phone: user.phone || '',
+      })
+    }
+  }, [user])
 
   const handleSave = async () => {
     setSaving(true)

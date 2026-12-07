@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { cn, formatDate, formatCurrency } from '@/lib/utils'
 import api from '@/lib/api'
+import { toast } from 'sonner'
 import { Breadcrumb } from '@/components/navigation/Breadcrumb'
 
 function StatusBadge({ status }: { status: string }) {
@@ -58,26 +59,30 @@ export default function ProjectsListPage() {
   useEffect(() => { loadProjects() }, [statusFilter])
 
   const filteredProjects = projects.filter((p) =>
-    p.business_name.toLowerCase().includes(search.toLowerCase()) ||
-    p.industry.toLowerCase().includes(search.toLowerCase())
+    (p.business_name || '').toLowerCase().includes(search.toLowerCase()) ||
+    (p.industry || '').toLowerCase().includes(search.toLowerCase())
   )
 
-  const handleRun = async (projectId: number, options = {}) => {
+  const handleRun = async (projectId: string | number, options = {}) => {
     try {
       await api.post(`/projects/${projectId}/run`, options)
+      toast.success('AI analysis started')
       setTimeout(loadProjects, 1000)
-    } catch (err) {
+    } catch (err: any) {
       console.error(err)
+      toast.error(err?.response?.data?.error || err?.response?.data?.detail || 'Failed to start analysis')
     }
   }
 
-  const handleDelete = async (projectId: number) => {
+  const handleDelete = async (projectId: string | number) => {
     if (!confirm('Delete this project? This cannot be undone.')) return
     try {
       await api.delete(`/projects/${projectId}`)
+      toast.success('Project deleted')
       loadProjects()
-    } catch (err) {
+    } catch (err: any) {
       console.error(err)
+      toast.error(err?.response?.data?.error || err?.response?.data?.detail || 'Failed to delete project')
     }
   }
 
@@ -180,7 +185,7 @@ export default function ProjectsListPage() {
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-3">
                       <div className="w-10 h-10 rounded-xl gradient-brand flex items-center justify-center text-white font-bold text-sm shrink-0">
-                        {project.business_name[0]}
+                        {project.business_name?.[0] || 'P'}
                       </div>
                       <div className="min-w-0">
                         <h3 className="font-semibold text-foreground text-sm truncate">{project.business_name}</h3>

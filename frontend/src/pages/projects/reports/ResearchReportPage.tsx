@@ -10,7 +10,7 @@ import {
   CartesianGrid, Cell, RadarChart, Radar, PolarGrid, PolarAngleAxis
 } from 'recharts'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { cn } from '@/lib/utils'
+import { cn, getApiErrorMessage } from '@/lib/utils'
 import api from '@/lib/api'
 import ReportShell from '@/components/reports/ReportShell'
 import SwotMatrix from '@/components/reports/SwotMatrix'
@@ -54,10 +54,16 @@ export default function ResearchReportPage({ projectId, hideNavigation, override
         api.get(`/projects/${id}/reports/research`),
         api.get(`/projects/${id}`),
       ])
+      if (r.status === 202 || !r.data?.data) {
+        const msg = r.data?.error?.message || r.data?.detail?.message || 'Report is currently being generated. Please wait and refresh.'
+        setError(msg)
+        setProject(p.data.data)
+        return
+      }
       setReport(r.data.data)
       setProject(p.data.data)
     } catch (e: any) {
-      setError(e?.response?.data?.detail || 'Report not yet generated. Run AI Analysis first.')
+      setError(getApiErrorMessage(e, 'Report not yet generated. Run AI Analysis first.'))
     } finally {
       setLoading(false)
     }

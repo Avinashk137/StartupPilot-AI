@@ -8,7 +8,7 @@ import {
 } from 'recharts'
 import { TrendingUp, DollarSign, Target, AlertCircle, CheckCircle2, Percent, CreditCard } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { cn, formatCurrency } from '@/lib/utils'
+import { cn, formatCurrency, formatNumber, getApiErrorMessage } from '@/lib/utils'
 import api from '@/lib/api'
 import ReportShell from '@/components/reports/ReportShell'
 import KpiCard from '@/components/reports/KpiCard'
@@ -16,7 +16,7 @@ import DataTable from '@/components/reports/DataTable'
 
 const CHART_COLORS = ['#6366f1', '#8b5cf6', '#06b6d4', '#10b981', '#f59e0b', '#ef4444']
 
-const CustomTooltip = ({ active, payload, label, currency = 'USD' }: any) => {
+const CustomTooltip = ({ active, payload, label, currency = 'INR' }: any) => {
   if (active && payload && payload.length) {
     return (
       <div className="bg-card border border-border rounded-xl p-3 shadow-lg text-xs">
@@ -55,10 +55,16 @@ export default function FinancialReportPage({ projectId, hideNavigation, overrid
         api.get(`/projects/${id}/reports/finance`),
         api.get(`/projects/${id}`),
       ])
+      if (r.status === 202 || !r.data?.data) {
+        const msg = r.data?.error?.message || r.data?.detail?.message || 'Report is currently being generated. Please wait and refresh.'
+        setError(msg)
+        setProject(p.data.data)
+        return
+      }
       setReport(r.data.data)
       setProject(p.data.data)
     } catch (e: any) {
-      setError(e?.response?.data?.detail || 'Report not yet generated. Run AI Analysis first.')
+      setError(getApiErrorMessage(e, 'Report not yet generated. Run AI Analysis first.'))
     } finally {
       setLoading(false)
     }
@@ -66,7 +72,11 @@ export default function FinancialReportPage({ projectId, hideNavigation, overrid
 
   useEffect(() => { loadData() }, [id, overrideData])
 
-  const currency = project?.budget_currency || 'USD'
+  const currency = project?.budget_currency || 'INR'
+  const formatAxisTick = (v: number) => {
+    const sign = v < 0 ? '-' : ''
+    return `${sign}₹${formatNumber(Math.abs(v))}`
+  }
   const raw = report?.raw_data || {}
   const revenueData = raw.revenue_forecast || []
   const profitData = raw.profit_forecast || []
@@ -173,7 +183,7 @@ export default function FinancialReportPage({ projectId, hideNavigation, overrid
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
               <XAxis dataKey="month" label={{ value: 'Month', position: 'insideBottom', offset: -10, fontSize: 11 }} tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }} />
-              <YAxis tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }} tickFormatter={v => `$${(v / 1000).toFixed(0)}k`} />
+              <YAxis tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }} tickFormatter={formatAxisTick} />
               <Tooltip content={<CustomTooltip currency={currency} />} />
               <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '8px' }} />
               <ReferenceLine y={0} stroke="var(--border)" strokeDasharray="4 4" />
@@ -205,7 +215,7 @@ export default function FinancialReportPage({ projectId, hideNavigation, overrid
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                 <XAxis dataKey="month" tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }} />
-                <YAxis tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }} tickFormatter={v => `$${(v / 1000).toFixed(0)}k`} />
+                <YAxis tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }} tickFormatter={formatAxisTick} />
                 <Tooltip content={<CustomTooltip currency={currency} />} />
                 <Legend wrapperStyle={{ fontSize: '12px' }} />
                 <ReferenceLine y={0} stroke="#10b981" strokeDasharray="4 4" label={{ value: 'Break-even', fontSize: 10 }} />

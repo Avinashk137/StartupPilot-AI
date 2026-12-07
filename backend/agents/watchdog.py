@@ -12,7 +12,7 @@ For stalled projects it:
   - Sends a notification to the user
 """
 import asyncio
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 import structlog
 
 logger = structlog.get_logger()
@@ -99,7 +99,7 @@ class ProjectWatchdog:
         2. Marking any 'running' agents as 'failed'.
         3. Triggering a resume run for only the incomplete agents.
         """
-        from .orchestrator import AgentOrchestrator, SECTION_KEYS, TABLE_MAP, SECTION_DISPLAY
+        from .orchestrator import AgentOrchestrator, TABLE_MAP, SECTION_DISPLAY
 
         logger.info("Watchdog: attempting recovery", project_id=project_id)
 

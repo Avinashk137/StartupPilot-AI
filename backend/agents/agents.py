@@ -8,7 +8,7 @@ Architecture:
   - Targeted section mini-prompts for regenerating only failed/empty sections
   - No individual agent classes needed -- the orchestrator handles execution
 """
-from typing import Dict, Any, Optional, List
+from typing import Optional, List
 
 
 SECTION_REQUIRED_KEYS = {
@@ -31,11 +31,9 @@ def build_context_summary(project: dict) -> str:
         "high":   "Aggressive -- high-risk, high-reward strategies; rapid, bold growth",
     }
     risk_desc = risk_map.get(risk, risk_map["medium"])
-    currency = "INR"
     budget = project.get("budget", "N/A")
     timeline = project.get("timeline", "N/A")
     state = project.get("state", "")
-    country = "India"
     location = f"{state}, India" if state else "India"
 
     return "\n".join([
@@ -45,7 +43,7 @@ def build_context_summary(project: dict) -> str:
         f"Location: {location}",
         f"Target Audience: {project.get('target_audience', 'N/A')}",
         f"Budget: INR {budget}",
-        f"Currency: INR (use Indian Rupees for ALL financial figures)",
+        "Currency: INR (use Indian Rupees for ALL financial figures)",
         f"Business Stage: {project.get('business_stage', 'idea')}",
         f"Risk Appetite: {risk.upper()} -- {risk_desc}",
         f"Timeline: {timeline}",
@@ -96,7 +94,6 @@ QUALITY RULES:
             ctx += json.dumps(research_context, indent=2)
         currency = "INR"
         state = project.get("state", "")
-        country = "India"
         location = f"{state}, India" if state else "India"
         risk = project.get("risk_appetite", "medium")
         budget = project.get("budget", 50000)
@@ -289,52 +286,52 @@ QUALITY RULES:
     "currency": "{currency}"
   }}"""
 
-        schema_chunks["marketing"] = f"""  "marketing": {{
+        schema_chunks["marketing"] = """  "marketing": {
     "instagram_posts": [
-      {{"type": "launch/promotional/educational", "caption": "full caption text", "hashtags": ["#tag1", "#tag2"], "image_concept": "what the image should show", "cta": "call to action"}}
+      {"type": "launch/promotional/educational", "caption": "full caption text", "hashtags": ["#tag1", "#tag2"], "image_concept": "what the image should show", "cta": "call to action"}
     ],
     "linkedin_posts": [
-      {{"type": "thought_leadership/company_update", "content": "full post content", "cta": "call to action"}}
+      {"type": "thought_leadership/company_update", "content": "full post content", "cta": "call to action"}
     ],
     "twitter_posts": [
-      {{"tweet": "tweet under 280 chars", "thread": ["tweet1", "tweet2"]}}
+      {"tweet": "tweet under 280 chars", "thread": ["tweet1", "tweet2"]}
     ],
     "facebook_posts": [
-      {{"type": "post type", "content": "full post content", "cta": "call to action"}}
+      {"type": "post type", "content": "full post content", "cta": "call to action"}
     ],
     "email_campaigns": [
-      {{"campaign": "name", "subject": "subject line", "preview": "preview text", "body": "email body", "cta": "call to action", "target_segment": "who receives this"}}
+      {"campaign": "name", "subject": "subject line", "preview": "preview text", "body": "email body", "cta": "call to action", "target_segment": "who receives this"}
     ],
-    "marketing_strategy": {{
+    "marketing_strategy": {
       "positioning": "brand positioning statement",
       "key_messages": ["message1", "message2", "message3"],
       "brand_voice": "tone and personality description",
-      "channels": [{{"channel": "name", "priority": "primary/secondary", "budget_percent": 20, "strategy": "approach"}}]
-    }},
+      "channels": [{"channel": "name", "priority": "primary/secondary", "budget_percent": 20, "strategy": "approach"}]
+    },
     "content_calendar": [
-      {{"week": 1, "theme": "launch week", "posts": [{{"platform": "instagram", "day": "Monday", "type": "announcement", "topic": "post topic"}}]}}
+      {"week": 1, "theme": "launch week", "posts": [{"platform": "instagram", "day": "Monday", "type": "announcement", "topic": "post topic"}]}
     ],
-    "lead_gen_strategy": {{
+    "lead_gen_strategy": {
       "tactics": ["tactic1", "tactic2", "tactic3"],
       "lead_magnet": "lead magnet description",
       "funnel": ["awareness", "interest", "consideration", "conversion"]
-    }},
-    "seo_strategy": {{
+    },
+    "seo_strategy": {
       "target_keywords": ["keyword1", "keyword2", "keyword3"],
       "content_topics": ["topic1", "topic2", "topic3"],
       "backlink_strategy": "approach to building backlinks",
       "local_seo": "local SEO tactics"
-    }},
+    },
     "growth_hacking_plan": [
-      {{"tactic": "name", "description": "how it works", "expected_result": "what we expect", "effort": "low/medium/high", "impact": "low/medium/high"}}
+      {"tactic": "name", "description": "how it works", "expected_result": "what we expect", "effort": "low/medium/high", "impact": "low/medium/high"}
     ],
-    "hashtags": {{
+    "hashtags": {
       "brand": ["#brandhashtag"],
       "industry": ["#industry1"],
       "trending": ["#trending1"],
       "campaign": ["#campaign1"]
-    }}
-  }}"""
+    }
+  }"""
 
 
         requested_chunks = [schema_chunks[key] for key in sections_to_generate if key in schema_chunks]
@@ -368,7 +365,6 @@ Generate complete, realistic data for ALL 5 sections. Do not skip or abbreviate 
             ctx += json.dumps(research_context, indent=2)
         currency = "INR"
         state = project.get("state", "")
-        country = "India"
         location = f"{state}, India" if state else "India"
         risk = project.get("risk_appetite", "medium")
         budget = project.get("budget", 50000)
