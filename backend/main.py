@@ -1,5 +1,7 @@
 import asyncio
+import os
 import sys
+import tempfile
 import time
 import logging
 from pathlib import Path
@@ -29,19 +31,24 @@ from .core.supabase_client import (
 )
 from .api.exception_middleware import ExceptionLoggingMiddleware
 
-# ── Log directory: always relative to this file, regardless of CWD ────────────
+IS_VERCEL = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
+
+# ── Log directory: writable local dir, or /tmp fallback on read-only serverless ──
 BACKEND_DIR = Path(__file__).resolve().parent
-LOG_DIR = BACKEND_DIR / "logs"
-LOG_DIR.mkdir(parents=True, exist_ok=True)
+LOG_DIR = Path(tempfile.gettempdir()) / "startuppilot_logs" if IS_VERCEL else (BACKEND_DIR / "logs")
 LOG_FILE = LOG_DIR / "server.log"
+_file_handlers: list[logging.Handler] = []
+try:
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    _file_handlers.append(logging.FileHandler(str(LOG_FILE)))
+except OSError:
+    pass
 
 # ── Logging setup ─────────────────────────────────────────────────────────────
 logging.basicConfig(
     level=logging.DEBUG,
     format="%(message)s",
-    handlers=[
-        logging.FileHandler(str(LOG_FILE)),
-    ],
+    handlers=_file_handlers or [logging.StreamHandler(sys.stdout)],
 )
 
 # Console handler: WARNING+ only (keeps startup output clean)
@@ -68,7 +75,8 @@ for _logger_name in [
     _noisy = logging.getLogger(_logger_name)
     _noisy.setLevel(logging.WARNING)
     _noisy.propagate = False
-    _noisy.addHandler(logging.FileHandler(str(LOG_FILE)))
+    for _fh in _file_handlers:
+        _noisy.addHandler(_fh)
 
 # Configure structlog → standard library
 structlog.configure(
@@ -186,11 +194,19 @@ def create_app() -> FastAPI:
         except Exception as e:
             checks["ai"] = {"status": "error", "detail": str(e)[:120]}
 
-        # 3. Storage directory
+        # 3. Storage directory (fall back to temp dir on read-only filesystems like Vercel)
         try:
-            upload_dir = Path(settings.UPLOAD_DIR)
+            upload_dir = (
+                Path(tempfile.gettempdir()) / "startuppilot_uploads"
+                if IS_VERCEL
+                else Path(settings.UPLOAD_DIR)
+            )
             upload_dir.mkdir(parents=True, exist_ok=True)
             checks["storage"] = {"status": "ok", "path": str(upload_dir)}
+        except OSError:
+            fallback_dir = Path(tempfile.gettempdir()) / "startuppilot_uploads"
+            fallback_dir.mkdir(parents=True, exist_ok=True)
+            checks["storage"] = {"status": "ok", "path": str(fallback_dir)}
         except Exception as e:
             checks["storage"] = {"status": "error", "detail": str(e)[:120]}
 
@@ -218,8 +234,16 @@ def create_app() -> FastAPI:
         global _startup_time
         _startup_time = time.time()
 
-        # Create upload directory
-        Path(settings.UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
+        # Create upload directory (skip or use /tmp if root is read-only)
+        try:
+            upload_dir = (
+                Path(tempfile.gettempdir()) / "startuppilot_uploads"
+                if IS_VERCEL
+                else Path(settings.UPLOAD_DIR)
+            )
+            upload_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
 
         # Print startup banner to stdout (visible in terminal)
         print(f"\n{'-' * 50}")
@@ -241,12 +265,13 @@ def create_app() -> FastAPI:
         except Exception as e:
             logger.warning("Failed to pre-initialize AI providers (non-fatal)", error=str(e))
 
-        # Start the background watchdog (stall detector / auto-recovery)
-        try:
-            await start_watchdog(supabase_admin)
-            logger.info("Background watchdog started")
-        except Exception as e:
-            logger.warning("Failed to start watchdog (non-fatal)", error=str(e))
+        # Start the background watchdog on persistent servers (not ephemeral serverless)
+        if not IS_VERCEL:
+            try:
+                await start_watchdog(supabase_admin)
+                logger.info("Background watchdog started")
+            except Exception as e:
+                logger.warning("Failed to start watchdog (non-fatal)", error=str(e))
 
     # ── Shutdown Event ────────────────────────────────────────────────────────
     @app.on_event("shutdown")
