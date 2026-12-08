@@ -33,6 +33,9 @@ tenacity
 # Dev Tools
 ruff
 json-repair
+pytest
+pytest-cov
+pytest-asyncio
 
 # Export formats
 python-docx
